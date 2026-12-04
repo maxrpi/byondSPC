@@ -16,7 +16,9 @@ function write(file,obj){const temp=file+".tmp";fs.writeFileSync(temp,JSON.strin
 const attempts=path.join(data,"attempts.json");
 function attemptKey(c,student){return crypto.createHash("sha256").update(c.id+"\0"+student.toLowerCase()).digest("hex");}
 function sessionFile(id){if(!/^[a-f0-9]{64}$/.test(id||""))throw Error("Invalid session");return path.join(data,"session-"+id+".json");}
-function load(id){const s=read(sessionFile(id),null);if(!s)throw Error("Unknown session");return s;}
+function load(id){const record=read(sessionFile(id),null);if(!record||!eq(record.binding||"",binding(id)))throw Error("Unknown session or server key changed");return record.state;}
+function binding(id){return crypto.createHmac("sha256",key).update("session:"+id).digest("hex");}
+function save(id,s){write(sessionFile(id),{binding:binding(id),state:s});}
 function admin(req){const auth=req.headers.authorization||"";if(!auth.startsWith("Bearer ")||!eq(auth.slice(7),password))throw Error("Instructor authentication required");}
 async function body(req){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>600000)throw Error("Request too large");chunks.push(chunk);}return JSON.parse(Buffer.concat(chunks).toString()||"{}");}
 function send(res,status,obj){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});res.end(JSON.stringify(obj));}
@@ -30,11 +32,11 @@ const server=http.createServer(async(req,res)=>{try{
  if(p.startsWith("/api/admin/"))admin(req);
  const b=await body(req);
  if(p==="/api/admin/create"){const c=C.makeConfig(b);return send(res,200,{assignment:seal(c),id:c.id});}
- if(p==="/api/admin/import"){const c=open(b.assignment),score=verify(c,b.result);const file=path.join(data,"leader-"+c.id+".json"),rows=read(file,{});rows[score.student.toLowerCase()]=score;write(file,rows);return send(res,200,{score,rows:Object.values(rows).sort((a,b)=>b.roi-a.roi)});}
+ if(p==="/api/admin/import"){const c=open(b.assignment),score=verify(c,b.result);const file=path.join(data,"leader-"+c.id+".json"),rows=read(file,{});rows["student:"+score.student.toLowerCase()]=score;write(file,rows);return send(res,200,{score,rows:Object.values(rows).sort((a,b)=>b.roi-a.roi)});}
  if(p==="/api/admin/leaderboard"){const c=open(b.assignment);return send(res,200,{rows:Object.values(read(path.join(data,"leader-"+c.id+".json"),{})).sort((a,b)=>b.roi-a.roi)});}
- if(p==="/api/start"){const c=open(b.assignment),student=String(b.student||"").trim();if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(student))throw Error("Use a student ID of 1–64 letters, digits, dots, hyphens or underscores");const id=attemptKey(c,student),index=read(attempts,{});if(index[id])throw Error("Attempt already exists; use the saved resume token");const token=crypto.randomBytes(32).toString("hex"),s=C.initial(c,student);write(sessionFile(token),s);index[id]=true;write(attempts,index);return send(res,200,{token,...C.view(s)});}
+ if(p==="/api/start"){const c=open(b.assignment),student=String(b.student||"").trim();if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(student))throw Error("Use a student ID of 1–64 letters, digits, dots, hyphens or underscores");const id=attemptKey(c,student),index=read(attempts,{});if(index[id])throw Error("Attempt already exists; use the saved resume token");const token=crypto.randomBytes(32).toString("hex"),s=C.initial(c,student);save(token,s);index[id]=true;write(attempts,index);return send(res,200,{token,...C.view(s)});}
  if(p==="/api/resume"){const s=load(b.token);return send(res,200,{...C.view(s),...(s.slot===C.limit(s)?{result:signed(s)}:{})});}
- if(p==="/api/action"){const s=load(b.token);if(b.revision!==s.actions.length)throw Error("Stale action; resume before retrying");C.act(s,b.action);write(sessionFile(b.token),s);return send(res,200,{...C.view(s),...(s.slot===C.limit(s)?{result:signed(s)}:{})});}
+ if(p==="/api/action"){const s=load(b.token);if(b.revision!==s.actions.length)throw Error("Stale action; resume before retrying");C.act(s,b.action);save(b.token,s);return send(res,200,{...C.view(s),...(s.slot===C.limit(s)?{result:signed(s)}:{})});}
  return send(res,404,{error:"Not found"});
  }catch(e){send(res,400,{error:e instanceof SyntaxError?"Invalid request":String(e.message||"Request failed")});}});
 if(require.main===module)server.listen(Number(process.env.PORT||8080),"0.0.0.0",()=>console.log("byondSPC listening"));
