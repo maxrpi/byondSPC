@@ -1,0 +1,6 @@
+services:
+  byondspc:
+    build: .
+    ports:
+      - "${SPC_PORT:-8080}:80"
+    restart: unless-stopped
