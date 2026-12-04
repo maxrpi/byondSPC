@@ -1,6 +1,8 @@
-FROM nginx:alpine
-COPY index.html /usr/share/nginx/html/index.html
-COPY engine.js /usr/share/nginx/html/engine.js
-COPY app.js /usr/share/nginx/html/app.js
-COPY style.css /usr/share/nginx/html/style.css
-EXPOSE 80
+FROM node:22-alpine
+WORKDIR /app
+COPY index.html engine.js app.js style.css competition.html competition.js server.js career.js ./
+ENV PORT=8080 DATA_DIR=/data
+RUN mkdir /data && chown node:node /data
+USER node
+EXPOSE 8080
+CMD ["node","server.js"]

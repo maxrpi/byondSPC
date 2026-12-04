@@ -2,5 +2,12 @@ services:
   byondspc:
     build: .
     ports:
-      - "${SPC_PORT:-8080}:80"
+      - "${SPC_BIND:-0.0.0.0}:${SPC_PORT:-8080}:8080"
+    environment:
+      SPC_MASTER_KEY: "${SPC_MASTER_KEY:-}"
+      SPC_ADMIN_PASSWORD: "${SPC_ADMIN_PASSWORD:-}"
+    volumes:
+      - career-data:/data
     restart: unless-stopped
+volumes:
+  career-data:
