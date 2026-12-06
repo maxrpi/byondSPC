@@ -24,7 +24,7 @@ On the Docker host, generate and retain two private secrets:
 
 Do not overwrite an existing .env containing these keys. Back up the master key and Docker career-data volume securely; changing the key invalidates old assignments and session access. The instructor password is the value of SPC_ADMIN_PASSWORD. With missing or invalid secrets, training works but competition is disabled.
 
-Default bind is 0.0.0.0:8080; use SPC_PORT to change the host port or SPC_BIND to restrict the interface. Students use http://HOST_LAN_IP:8080/competition on a trusted LAN, subject to firewall/network policies. Do not forward plain HTTP to the Internet: put the application behind an HTTPS reverse proxy for actual classroom use on untrusted/shared networks; DuckDNS is DNS, not TLS or routing. Restrict the instructor endpoint to a trusted network if possible. Use the same origin for all routes. No CORS or external dependencies.
+Both listeners are loopback-published: instructor 8080, public students 8081. Never tunnel port 8080.
 
 1. Instructor opens /instructor and enters the password. Generate an assignment, save the encrypted string and distribute it through the LMS.
 2. Students open /competition, paste the assignment, and use their assigned ID. One attempt per case-insensitive ID per assignment. Save the private resume token (also remembered in that browser).
@@ -38,3 +38,18 @@ Training mode retains its original model; competition mode has a separate calend
 ## Tests
 
     docker compose run --rm byondspc node --test test-career.js
+
+## Free temporary classroom access
+
+Keep existing master and admin secrets. Add a separate SPC_CLASS_PASSWORD of at least 12 characters to .env, e.g. (only once):
+
+    umask 077
+    printf 'SPC_CLASS_PASSWORD=%s\n' "$(openssl rand -hex 8)" >> .env
+    docker compose --profile public up -d --build
+    docker compose logs tunnel
+
+Distribute the HTTPS trycloudflare.com URL, class password, and assignment string. Instructor uses http://localhost:8080/instructor. Alternatively run a host cloudflared with --protocol http2 --url http://127.0.0.1:8081. Never tunnel 8080. HTTPS is mandatory for the public cookie. Quick Tunnel uses outbound TCP 7844; check campus policy and test before class. URLs change on restart and there is no uptime guarantee.
+
+    docker compose stop tunnel
+
+Class cookies expire after eight hours or server restart; career resume tokens persist. Public instructor routes are denied even with valid credentials. Public access fails closed without a class password and valid competition secrets. Rate limits trust Cloudflare connecting-IP headers; only use this listener behind a trusted proxy. Persistent attempts are capped at 300 by default, configurable with SPC_MAX_SESSIONS. No automatic deletion or exact disk-byte quota. Shared password is not individual identity authentication. The app has an internal Docker network, dropped capabilities, read-only root and resource limits; tunnel alone has egress. Both host ports bind to loopback.

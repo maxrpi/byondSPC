@@ -24,8 +24,36 @@ async function body(req){let size=0;const chunks=[];for await(const chunk of req
 function send(res,status,obj){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});res.end(JSON.stringify(obj));}
 const staticFiles={"/":"index.html","/training":"index.html","/competition":"competition.html","/instructor":"competition.html","/competition.js":"competition.js","/engine.js":"engine.js","/app.js":"app.js","/style.css":"style.css"};
 const mime={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8"};
-const server=http.createServer(async(req,res)=>{try{
+const classPassword=process.env.SPC_CLASS_PASSWORD||"";
+const maxSessions=Number(process.env.SPC_MAX_SESSIONS||300);
+if(!Number.isInteger(maxSessions)||maxSessions<1||maxSessions>2000)throw Error("Invalid SPC_MAX_SESSIONS");
+const authKey=crypto.randomBytes(32),ttl=28800000,buckets=new Map();
+function rate(id,limit,window){const now=Date.now();let b=buckets.get(id);if(!b||b.until<=now){if(buckets.size>=4096){for(const [k,v] of buckets)if(v.until<=now)buckets.delete(k);if(buckets.size>=4096)return false;}b={until:now+window,n:0};buckets.set(id,b);}return ++b.n<=limit;}
+function authToken(){const v=(Date.now()+ttl)+"."+crypto.randomBytes(24).toString("hex");return v+"."+crypto.createHmac("sha256",authKey).update(v).digest("hex");}
+function authenticated(req){const t=(req.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("bspc_class="))?.slice(11)||"";const p=t.split(".");return p.length===3&&Number.isFinite(Number(p[0]))&&Number(p[0])>Date.now()&&eq(p[2],crypto.createHmac("sha256",authKey).update(p.slice(0,2).join(".")).digest("hex"));}
+const loginPage='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>byondSPC classroom access</title><body style="font:18px system-ui;max-width:460px;margin:10vh auto;padding:20px"><h1>byondSPC</h1><p>Enter the class password provided by your instructor.</p><form method="post" action="/login"><label>Class password <input type="password" name="password" required autofocus maxlength="256" style="display:block;width:100%;padding:10px;margin:10px 0"></label><button style="padding:10px">Enter simulator</button></form></body></html>';
+function loginResponse(res,status,wrong=false){res.writeHead(status,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"});res.end(wrong?loginPage.replace("<form","<p>Incorrect password. Try again.</p><form"):loginPage);return false;}
+async function gate(req,res,p){
+ if(!enabled||classPassword.length<12){send(res,503,{error:"Public access disabled until secrets are configured"});return false;}
+ if(p==="/instructor"||p.startsWith("/api/admin/")){send(res,404,{error:"Not found"});return false;}
+ const ip=String(req.headers["cf-connecting-ip"]||req.socket.remoteAddress).slice(0,100);
+ if(!rate("api:"+ip,240,60000)){send(res,429,{error:"Too many requests; retry shortly"});return false;}
+ if(p==="/login"&&req.method==="POST"){
+ if(req.headers["sec-fetch-site"]==="cross-site"){send(res,403,{error:"Cross-site request blocked"});return false;}
+ if(!rate("login-global",120,60000)||!rate("login:"+ip,10,60000)){send(res,429,{error:"Too many login attempts; retry in one minute"});return false;}
+ let raw="";for await(const chunk of req){raw+=chunk.toString();if(raw.length>2048){send(res,413,{error:"Request too large"});return false;}}
+ if(!eq(new URLSearchParams(raw).get("password")||"",classPassword))return loginResponse(res,401,true);
+ res.writeHead(303,{"Location":"/competition","Set-Cookie":"bspc_class="+authToken()+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800","Cache-Control":"no-store"});res.end();return false;
+ }
+ if(!authenticated(req)){if(req.method==="GET"&&!p.startsWith("/api/"))return loginResponse(res,200);send(res,401,{error:"Class login required; reload the page"});return false;}
+ return true;
+}
+
+function createServer(publicOnly=false){return http.createServer({requestTimeout:15000,headersTimeout:10000,keepAliveTimeout:3000,maxHeaderSize:8192},async(req,res)=>{try{
  const url=new URL(req.url,"http://localhost"),p=url.pathname;
+ res.setHeader("X-Frame-Options","DENY");res.setHeader("Referrer-Policy","no-referrer");
+ if(publicOnly && !(await gate(req,res,p)))return;
+ if(req.method==="POST"&&req.headers["sec-fetch-site"]==="cross-site")return send(res,403,{error:"Cross-site request blocked"});
  if(req.method==="GET"&&staticFiles[p]){const file=staticFiles[p];res.writeHead(200,{"Content-Type":mime[path.extname(file)],"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'","Cache-Control":"no-cache"});return res.end(fs.readFileSync(path.join(__dirname,file)));}
  if(req.method!=="POST"||!p.startsWith("/api/"))return send(res,404,{error:"Not found"});
  if(!enabled)return send(res,503,{error:"Competition disabled: instructor must configure server secrets"});
@@ -34,10 +62,11 @@ const server=http.createServer(async(req,res)=>{try{
  if(p==="/api/admin/create"){const c=C.makeConfig(b);return send(res,200,{assignment:seal(c),id:c.id});}
  if(p==="/api/admin/import"){const c=open(b.assignment),score=verify(c,b.result);const file=path.join(data,"leader-"+c.id+".json"),rows=read(file,{});rows["student:"+score.student.toLowerCase()]=score;write(file,rows);return send(res,200,{score,rows:Object.values(rows).sort((a,b)=>b.roi-a.roi)});}
  if(p==="/api/admin/leaderboard"){const c=open(b.assignment);return send(res,200,{rows:Object.values(read(path.join(data,"leader-"+c.id+".json"),{})).sort((a,b)=>b.roi-a.roi)});}
- if(p==="/api/start"){const c=open(b.assignment),student=String(b.student||"").trim();if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(student))throw Error("Use a student ID of 1–64 letters, digits, dots, hyphens or underscores");const id=attemptKey(c,student),index=read(attempts,{});if(index[id])throw Error("Attempt already exists; use the saved resume token");const token=crypto.randomBytes(32).toString("hex"),s=C.initial(c,student);save(token,s);index[id]=true;write(attempts,index);return send(res,200,{token,...C.view(s)});}
+ if(p==="/api/start"){const c=open(b.assignment),student=String(b.student||"").trim();if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(student))throw Error("Use a student ID of 1–64 letters, digits, dots, hyphens or underscores");const id=attemptKey(c,student),index=read(attempts,{});if(index[id])throw Error("Attempt already exists; use the saved resume token");if(Object.keys(index).length>=maxSessions)throw Error("Class session limit reached; contact instructor");const token=crypto.randomBytes(32).toString("hex"),s=C.initial(c,student);save(token,s);index[id]=true;write(attempts,index);return send(res,200,{token,...C.view(s)});}
  if(p==="/api/resume"){const s=load(b.token);return send(res,200,{...C.view(s),...(s.slot===C.limit(s)?{result:signed(s)}:{})});}
  if(p==="/api/action"){const s=load(b.token);if(b.revision!==s.actions.length)throw Error("Stale action; resume before retrying");C.act(s,b.action);save(b.token,s);return send(res,200,{...C.view(s),...(s.slot===C.limit(s)?{result:signed(s)}:{})});}
  return send(res,404,{error:"Not found"});
- }catch(e){send(res,400,{error:e instanceof SyntaxError?"Invalid request":String(e.message||"Request failed")});}});
-if(require.main===module)server.listen(Number(process.env.PORT||8080),"0.0.0.0",()=>console.log("byondSPC listening"));
-module.exports={server,seal,open,signed,verify};
+ }catch(e){send(res,400,{error:e instanceof SyntaxError?"Invalid request":String(e.message||"Request failed")});}});}
+const server=createServer(false),publicServer=createServer(true);
+if(require.main===module){server.listen(Number(process.env.PORT||8080),"0.0.0.0",()=>console.log("Local instructor listener"));publicServer.listen(8081,"0.0.0.0",()=>console.log("Public student listener"));}
+module.exports={server,publicServer,seal,open,signed,verify};

@@ -4,5 +4,5 @@ COPY index.html engine.js app.js style.css competition.html competition.js serve
 ENV PORT=8080 DATA_DIR=/data
 RUN mkdir /data && chown node:node /data
 USER node
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["node","server.js"]

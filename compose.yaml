@@ -2,12 +2,39 @@ services:
   byondspc:
     build: .
     ports:
-      - "${SPC_BIND:-0.0.0.0}:${SPC_PORT:-8080}:8080"
+      - "127.0.0.1:${SPC_PORT:-8080}:8080"
+      - "127.0.0.1:${SPC_PUBLIC_PORT:-8081}:8081"
     environment:
       SPC_MASTER_KEY: "${SPC_MASTER_KEY:-}"
       SPC_ADMIN_PASSWORD: "${SPC_ADMIN_PASSWORD:-}"
+      SPC_CLASS_PASSWORD: "${SPC_CLASS_PASSWORD:-}"
+      SPC_MAX_SESSIONS: "${SPC_MAX_SESSIONS:-300}"
     volumes:
       - career-data:/data
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 128
+    networks: [classroom]
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["public"]
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "--url", "http://byondspc:8081"]
+    depends_on: [byondspc]
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 64
+    networks: [classroom, egress]
+networks:
+  classroom:
+    internal: true
+  egress: {}
 volumes:
   career-data:
